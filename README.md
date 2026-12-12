@@ -785,6 +785,9 @@ martian.urlFor("get-pet", new HashMap<String, Object> {{ put("id", 123); }});
 - Martian does not yet cover every intricacy of JSON schema when parsing OpenAPI/Swagger specs, and as such it may not
   transmit data that it decides does not conform to the schema it has derived
   - The main examples currently are `anyOf`, `allOf` and `oneOf`
+- Martian drops the keys that an object schema doesn't list, unless it sets `additionalProperties`. A schema with a
+  `discriminator` counts as open, as the parent of subtypes that add keys of their own: Martian keeps those keys and
+  doesn't check them, unless the schema says `additionalProperties: false`
 
 ## Development
 

@@ -237,11 +237,21 @@
            (and (contains? schema :additionalProperties)
                 (not-any? #(contains? schema %) [:allOf :anyOf :oneOf :patternProperties])))))
 
-(defn- make-object-schema [ref-lookup {:keys [additionalProperties] :as schema}]
+(defn open-object?
+  "Whether Martian reads the object `schema` as allowing keys it doesn't list.
+   The `additionalProperties` says so. Where it says nothing, a `discriminator`
+   does: the `schema` is the parent of subtypes that add their own keys, which
+   Martian doesn't know."
+  [{:keys [additionalProperties discriminator] :as _schema}]
+  (boolean (if (some? additionalProperties)
+             additionalProperties
+             discriminator)))
+
+(defn- make-object-schema [ref-lookup schema]
   (if (free-form-object? schema)
     {s/Any s/Any}
     (cond-> (schemas-for-parameters ref-lookup (denormalise-object-properties schema))
-      additionalProperties (assoc s/Any s/Any))))
+      (open-object? schema) (assoc s/Any s/Any))))
 
 (defn- wrap-collection-format [array-schema collection-format]
   (if (and collection-format (not= "multi" collection-format) (= [s/Str] array-schema))

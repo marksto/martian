@@ -1,5 +1,8 @@
 (ns martian.core-test
   (:require [martian.core :as martian]
+            [martian.interceptors :as i]
+            [martian.openapi :as openapi]
+            [martian.swagger :as swagger]
             [schema.core :as s]
             [schema-tools.core :as st]
             [clojure.spec.test.alpha :as stest]
@@ -869,3 +872,96 @@
               :form-params {:upload "u"}
               :body {:name "n" :extra 1}}
              (martian/request-for m :upload {:id 1 :upload "u" :name "n" :extra 1}))))))
+
+(defn- pet-api
+  "An API whose `Pet` schema is extended by `parent-keys`, taken as a body,
+   as a property and as array items, in OpenAPI/Swagger form."
+  [openapi? parent-keys]
+  (let [any (keyword "*/*")
+        pet (merge {:type "object"
+                    :required ["petType"]
+                    :properties {:petType {:type "string"}
+                                 :name {:type "string"}
+                                 :age {:type "integer"}}}
+                   parent-keys)
+        ref (fn [n] {:$ref (str (if openapi? "#/components/schemas/" "#/definitions/") n)})
+        schemas {:Pet pet
+                 :Owner {:type "object" :properties {:pet (ref "Pet")}}
+                 :Kennel {:type "object" :properties {:pets {:type "array" :items (ref "Pet")}}}}
+        route (fn [id n]
+                {:post (if openapi?
+                         {:operationId id
+                          :requestBody {:required true :content {any {:schema (ref n)}}}
+                          :responses {:200 {:content {any {:schema (ref n)}}}}}
+                         {:operationId id
+                          :parameters [{:name "b" :in "body" :required true :schema (ref n)}]
+                          :responses {:200 {:schema (ref n)}}})})
+        paths {(keyword "/pet") (route "pet" "Pet")
+               (keyword "/owner") (route "owner" "Owner")
+               (keyword "/kennel") (route "kennel" "Kennel")}]
+    (if openapi?
+      {:openapi "3.0.0" :paths paths :components {:schemas schemas}}
+      {:swagger "2.0" :paths paths :definitions schemas})))
+
+(deftest discriminator-parent-test
+  (let [dog {:petType "Dog" :name "n" :bark true}
+        stripped {:petType "Dog" :name "n"}
+        ;; NB: OpenAPI's Discriminator Object, and Swagger's property name.
+        discriminator {true {:discriminator {:propertyName "petType"}}
+                       false {:discriminator "petType"}}
+        in-positions (fn [pet] {:pet pet
+                                :owner {:pet pet}
+                                :kennel {:pets [pet]}})
+        request-bodies (fn [openapi? parent-keys pet]
+                         (let [m (if openapi?
+                                   (martian/bootstrap-openapi "https://api.org"
+                                                              (pet-api true parent-keys))
+                                   (martian/bootstrap-swagger "https://api.org"
+                                                              (pet-api false parent-keys)))]
+                           (into {} (for [[route body] (in-positions pet)
+                                          :let [params (if openapi? body {:b body})]]
+                                      [route (:body (martian/request-for m route params))]))))]
+    (doseq [openapi? [true false]]
+      (testing (if openapi? "OpenAPI" "Swagger")
+        (testing "a parent with a `discriminator` keeps the keys of a subtype"
+          (is (= (in-positions dog)
+                 (request-bodies openapi? (discriminator openapi?) dog))))
+
+        (testing "its own keys are still coerced"
+          (is (= (in-positions {:petType "Pet" :name "n" :age 7 :tail "long"})
+                 (request-bodies openapi?
+                                 (discriminator openapi?)
+                                 {:petType "Pet" :name "n" :age "7" :tail "long"}))))
+
+        (testing "its own keys are still checked"
+          (is (thrown? Throwable
+                       (request-bodies openapi?
+                                       (discriminator openapi?)
+                                       {:petType "Pet" :age "old"}))))
+
+        (testing "an explicit `additionalProperties: false` keeps it closed"
+          (is (= (in-positions stripped)
+                 (request-bodies openapi?
+                                 (assoc (discriminator openapi?) :additionalProperties false)
+                                 dog))))
+
+        (testing "a schema without a `discriminator` is still closed"
+          (is (= (in-positions stripped)
+                 (request-bodies openapi? {} dog))))
+
+        (testing "a response from a subtype is valid"
+          (let [handler-of (fn [parent-keys]
+                             (first ((if openapi?
+                                       openapi/openapi->handlers
+                                       swagger/swagger->handlers)
+                                     (pet-api openapi? parent-keys)
+                                     (when openapi? {:encodes [] :decodes []}))))
+                valid? (fn [handler body]
+                         (try ((:leave (i/validate-response-body))
+                               {:handler handler :response {:status 200 :body body}})
+                              true
+                              (catch Throwable _ false)))]
+            (is (valid? (handler-of (discriminator openapi?)) dog))
+            (is (not (valid? (handler-of {}) dog)))
+            (is (not (valid? (handler-of (discriminator openapi?))
+                             {:petType "Pet" :age "old"})))))))))

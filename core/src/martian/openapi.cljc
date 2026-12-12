@@ -97,9 +97,9 @@
                       (when (= #{:properties} (set (keys schema))) "object"))
              "array"   [(openapi->schema (:items schema) components seen-set)]
              "object"  (let [required? (set (:required schema))
-                             {:keys [additionalProperties properties]} schema]
+                             {:keys [properties]} schema]
                          (if-not (schema/free-form-object? schema)
-                           (into (if additionalProperties
+                           (into (if (schema/open-object? schema)
                                    {s/Any s/Any}
                                    {})
                                  (map (fn [[k v]]
